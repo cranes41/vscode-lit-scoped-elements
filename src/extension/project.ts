@@ -4,7 +4,8 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { AnalyzerSettings } from '../core/analyzer';
 import { LitFeatures } from '../core/features';
-import { compilerOptionsFor, folderEnvironment, isSourceFile, LitService, ProjectFiles, SOURCE_EXTENSIONS } from '../core/service';
+import { globExcluder } from '../core/glob';
+import { compilerOptionsFor, folderEnvironment, isNetworkPath, isSourceFile, LitService, ProjectFiles, SOURCE_EXTENSIONS } from '../core/service';
 
 const SOURCE_GLOB = `**/*{${SOURCE_EXTENSIONS.join(',')}}`;
 const MAX_EVENT_SOURCE_FILES = 5000;
@@ -72,6 +73,11 @@ export class WorkspaceProject implements vscode.Disposable {
   /** Fired when the project's files or settings changed: diagnostics and code lenses are refreshed. */
   readonly onDidChange = this.changeEmitter.event;
   private scanning: Promise<void> | undefined;
+  /** Counts the scans: a scan overtaken by a newer one (two reloads close together) drops its result. */
+  private scanGeneration = 0;
+  /** The `node_modules` and `files.exclude` globs of the last reload, for the scan and for files created later. */
+  private excludeGlobs: string[] = [];
+  private isExcluded: (relativePath: string) => boolean = () => false;
 
   constructor(private readonly output: vscode.OutputChannel) {
     const watcher = vscode.workspace.createFileSystemWatcher(SOURCE_GLOB);
@@ -117,6 +123,11 @@ export class WorkspaceProject implements vscode.Disposable {
       environment: folderEnvironment(folders, sourceRoots),
       settingsKey: JSON.stringify({ settings, sourceRoots }),
     });
+    const excluded = Object.entries(vscode.workspace.getConfiguration('files').get<Record<string, boolean>>('exclude') ?? {})
+      .filter(([, on]) => on === true)
+      .map(([glob]) => glob);
+    this.excludeGlobs = ['**/node_modules/**', ...excluded];
+    this.isExcluded = globExcluder(this.excludeGlobs);
     this.scanning = this.scan();
   }
 
@@ -126,23 +137,26 @@ export class WorkspaceProject implements vscode.Disposable {
   }
 
   private async scan(): Promise<void> {
-    const excluded = Object.entries(vscode.workspace.getConfiguration('files').get<Record<string, boolean>>('exclude') ?? {})
-      .filter(([, on]) => on === true)
-      .map(([glob]) => glob);
-    const exclude = `{${['**/node_modules/**', ...excluded].join(',')}}`;
+    const generation = ++this.scanGeneration;
+    const exclude = `{${this.excludeGlobs.join(',')}}`;
     try {
       const uris = await vscode.workspace.findFiles(SOURCE_GLOB, exclude);
+      if (generation !== this.scanGeneration) return;
       this.files.roots.clear();
       for (const uri of uris) if (uri.scheme === 'file') this.files.roots.add(uri.fsPath);
       this.output.appendLine(`Analyzing ${this.files.roots.size} files, ${this.files.eventSourceFiles.length} event source files.`);
     } catch (error) {
+      if (generation !== this.scanGeneration) return;
       this.output.appendLine(`Listing the workspace files failed: ${String(error)}`);
     }
     this.changeEmitter.fire();
   }
 
   private fileCreated(uri: vscode.Uri): void {
-    if (uri.scheme !== 'file' || uri.fsPath.split(path.sep).includes('node_modules')) return;
+    if (uri.scheme !== 'file') return;
+    // The exclusions of the scan: the watcher reports every file created in the workspace.
+    const folder = vscode.workspace.getWorkspaceFolder(uri);
+    if (!folder || this.isExcluded(path.relative(folder.uri.fsPath, uri.fsPath).split(path.sep).join('/'))) return;
     this.files.roots.add(uri.fsPath);
     this.files.changedOnDisk(uri.fsPath);
     this.changeEmitter.fire();
@@ -205,17 +219,6 @@ export function resolveEventSource(raw: string, base: string | undefined, truste
   // `..` could leave the workspace folder: not in an untrusted workspace, where only its own files may be read.
   if (!trusted && trimmed.replace(/\\/g, '/').split('/').includes('..')) return undefined;
   return base ? path.resolve(base, trimmed) : undefined;
-}
-
-/** UNC paths (`\\server\share`, `//server/share`) and `file:` URLs naming a host (`file://server/share`). */
-export function isNetworkPath(value: string): boolean {
-  const normalized = value.trim().replace(/\\/g, '/');
-  if (normalized.startsWith('//')) return true;
-  if (/^file:/i.test(normalized)) {
-    const rest = normalized.slice('file:'.length);
-    return rest.startsWith('//') && (!rest.startsWith('///') || rest.startsWith('////'));
-  }
-  return false;
 }
 
 function isAcceptable(file: string): boolean {

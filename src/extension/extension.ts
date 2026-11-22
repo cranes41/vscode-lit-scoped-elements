@@ -60,13 +60,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           const target = f.prepareRename(document.uri.fsPath, document.offsetAt(position));
           return target && { range: new vscode.Range(document.positionAt(target.start), document.positionAt(target.end)), placeholder: target.placeholder };
         }),
-      provideRenameEdits: (document, position, newName) =>
-        withFeatures((f) => {
-          const result = f.rename(document.uri.fsPath, document.offsetAt(position), newName);
-          if (!result) return undefined;
-          if ('error' in result) throw new Error(result.error);
-          return toWorkspaceEdit(f, result);
-        }),
+      provideRenameEdits: (document, position, newName) => {
+        const result = withFeatures((f) => {
+          const edits = f.rename(document.uri.fsPath, document.offsetAt(position), newName);
+          return edits && ('error' in edits ? edits : toWorkspaceEdit(f, edits));
+        });
+        // A rejected rename (thrown error or no result) makes VS Code ask the next provider: from a key, TypeScript's
+        // would then rename the key alone to the invalid name. Report the error here and return an empty edit instead.
+        if (result && 'error' in result) {
+          void vscode.window.showErrorMessage(result.error);
+          return new vscode.WorkspaceEdit();
+        }
+        return result;
+      },
     }),
     vscode.languages.registerHoverProvider(SELECTOR, {
       provideHover: (document, position) =>

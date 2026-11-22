@@ -22,19 +22,45 @@ export function isSourceFile(fileName: string): boolean {
   return SOURCE_EXTENSIONS.some((e) => fileName.endsWith(e));
 }
 
+/** UNC paths (`\\server\share`, `//server/share`) and `file:` URLs naming a host (`file://server/share`). */
+export function isNetworkPath(value: string): boolean {
+  const normalized = value.trim().replace(/\\/g, '/');
+  if (normalized.startsWith('//')) return true;
+  if (/^file:/i.test(normalized)) {
+    const rest = normalized.slice('file:'.length);
+    return rest.startsWith('//') && (!rest.startsWith('///') || rest.startsWith('////'));
+  }
+  return false;
+}
+
+/**
+ * `ts.sys`, refusing network paths: a tsconfig `extends`, a `paths` alias or an import specifier may name one, and
+ * looking one up can already send credentials to that server.
+ */
+export const localSys = {
+  useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
+  fileExists: (fileName: string): boolean => !isNetworkPath(fileName) && ts.sys.fileExists(fileName),
+  readFile: (fileName: string): string | undefined => (isNetworkPath(fileName) ? undefined : ts.sys.readFile(fileName)),
+  directoryExists: (directoryName: string): boolean => !isNetworkPath(directoryName) && ts.sys.directoryExists(directoryName),
+  getDirectories: (directoryName: string): string[] => (isNetworkPath(directoryName) ? [] : ts.sys.getDirectories(directoryName)),
+  readDirectory: (rootDir: string, extensions: readonly string[], excludes?: readonly string[], includes?: readonly string[], depth?: number): string[] =>
+    isNetworkPath(rootDir) ? [] : ts.sys.readDirectory(rootDir, extensions, excludes, includes, depth),
+  realpath: (fileName: string): string => (isNetworkPath(fileName) || !ts.sys.realpath ? fileName : ts.sys.realpath(fileName)),
+};
+
 /**
  * Compiler options for the analysis: the project's own (`tsconfig.json` / `jsconfig.json`, for module resolution and
  * path aliases), with JavaScript allowed and nothing emitted or type checked.
  */
 export function compilerOptionsFor(folder: string | undefined, searchLibraries: boolean): ts.CompilerOptions {
   let base: ts.CompilerOptions = {};
-  if (folder) {
+  if (folder && !isNetworkPath(folder)) {
     for (const name of ['tsconfig.json', 'jsconfig.json']) {
       const configPath = path.join(folder, name);
       if (!fs.existsSync(configPath)) continue;
-      const config = ts.readConfigFile(configPath, ts.sys.readFile);
+      const config = ts.readConfigFile(configPath, localSys.readFile);
       if (config.error) continue;
-      base = ts.parseJsonConfigFileContent(config.config, ts.sys, folder, undefined, configPath).options;
+      base = ts.parseJsonConfigFileContent(config.config, localSys, folder, undefined, configPath).options;
       break;
     }
   }
@@ -95,12 +121,13 @@ export class LitService {
       },
       getCurrentDirectory: () => options.currentDirectory,
       getDefaultLibFileName: (o) => ts.getDefaultLibFilePath(o),
-      fileExists: (fileName) => files.read(fileName) !== undefined || ts.sys.fileExists(fileName),
-      readFile: (fileName) => files.read(fileName) ?? ts.sys.readFile(fileName),
-      readDirectory: ts.sys.readDirectory,
-      directoryExists: (d) => files.directoryExists?.(d) ?? ts.sys.directoryExists(d),
-      getDirectories: ts.sys.getDirectories,
-      realpath: ts.sys.realpath,
+      // Network paths are refused before the project files are asked: see [localSys].
+      fileExists: (fileName) => !isNetworkPath(fileName) && (files.read(fileName) !== undefined || localSys.fileExists(fileName)),
+      readFile: (fileName) => (isNetworkPath(fileName) ? undefined : files.read(fileName) ?? localSys.readFile(fileName)),
+      readDirectory: localSys.readDirectory,
+      directoryExists: (d) => !isNetworkPath(d) && (files.directoryExists?.(d) ?? localSys.directoryExists(d)),
+      getDirectories: localSys.getDirectories,
+      realpath: localSys.realpath,
       useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
     };
     this.service = ts.createLanguageService(host, ts.createDocumentRegistry());

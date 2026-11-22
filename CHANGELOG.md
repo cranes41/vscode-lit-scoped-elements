@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.1
+
+- Rename of a tag used in a template shared by several classes (a base class and subclasses registering the tag again)
+  renames the entries of all of them, instead of leaving the template's tags unregistered in some.
+- Rename to an invalid name shows why and changes nothing (TypeScript's rename no longer renames the key alone).
+- Files created while VS Code is open respect `files.exclude`, as the initial listing does.
+- Network paths named by an import, a path alias or a tsconfig `extends` are never read.
+- Two reloads close together no longer race: the older listing of the workspace files is dropped.
+
 ## 1.1.0
 
 First VS Code version, with the features of the WebStorm plugin 1.1.0:

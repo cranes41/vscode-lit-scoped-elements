@@ -85,6 +85,15 @@ exports.run = async function () {
     assert.strictEqual(count, 3, JSON.stringify(edit.entries()));
   });
 
+  await check('rename to an invalid name changes nothing', async () => {
+    // From a tag and from a key: TypeScript's rename must not take over and rename the key alone.
+    const notifications = await open('src/features/notifications.js');
+    for (const search of ['<ui-badge>2', "'ui-badge': UiBadge"]) {
+      const edit = await vscode.commands.executeCommand('vscode.executeDocumentRenameProvider', notifications.uri, at(notifications, search, 3), 'Bad');
+      assert.equal(edit ? edit.size : 0, 0, `edits from ${search}`);
+    }
+  });
+
   await check('hover', async () => {
     const notifications = await open('src/features/notifications.js');
     const hovers = await vscode.commands.executeCommand('vscode.executeHoverProvider', notifications.uri, at(notifications, '<ui-badge>2', 3));

@@ -282,6 +282,27 @@ export class El extends ScopedElementsMixin(LitElement) {
     assert.ok(Array.isArray(edits));
     assert.match(applyEdits(p, edits)['el.js'], /\{ 'x-b': A \};\n {2}render\(\) \{ return html`<x-b><\/x-b>`; \}/);
   });
+
+  it('renames together the entries of every class rendering a shared template', () => {
+    const p = project({
+      'el.js': `${LIT_PRELUDE}
+class A extends HTMLElement {}
+class B extends HTMLElement {}
+class Base extends ScopedElementsMixin(LitElement) {
+  static scopedElements = { 'x-a': A };
+  render() { return html\`<x-a></x-a>\`; }
+}
+class Sub extends Base { static scopedElements = { 'x-a': B }; }`,
+    });
+    const edits = p.features.rename(p.path('el.js'), p.offset('el.js', `'x-a': B`, 1), 'x-b');
+    assert.ok(Array.isArray(edits));
+    const renamed = applyEdits(p, edits)['el.js'];
+    assert.match(renamed, /\{ 'x-b': A \};\n {2}render\(\) \{ return html`<x-b><\/x-b>`; \}/);
+    assert.match(renamed, /\{ 'x-b': B \}/);
+    assert.doesNotMatch(renamed, /x-a/);
+    p.update('el.js', renamed);
+    assert.deepEqual(p.features.diagnostics(p.path('el.js')), []);
+  });
 });
 
 describe('incremental updates', () => {

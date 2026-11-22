@@ -2,7 +2,7 @@
   "name": "lit-scoped-elements",
   "displayName": "Lit Scoped Elements",
   "description": "Navigation, inspections, and completion for Lit components using Open WC scoped elements, and their events.",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "publisher": "lit-scoped-elements",
   "icon": "images/icon.png",
   "engines": {

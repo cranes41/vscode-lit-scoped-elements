@@ -214,22 +214,31 @@ export class LitFeatures {
 
   // ------------------------------------------------------------------ tag usages
 
-  /** Every `<tagName>` and `</tagName>` in templates whose `scopedElements` resolve [tagName] to [property]. */
-  private tagUsages(property: ts.ObjectLiteralElementLike, tagName: string): Loc[] {
-    return this.a.memo('tagUsages', property, () => {
-      const result: Loc[] = [];
+  /** Templates with a `<tagName>` whose `scopedElements` resolve [tagName] to [property]. */
+  private templatesUsing(property: ts.ObjectLiteralElementLike, tagName: string): LitTemplate[] {
+    return this.a.memo('templatesUsing', property, () => {
+      const result: LitTemplate[] = [];
       for (const sf of this.a.searchFiles()) {
         for (const template of factsOf(sf).templates) {
-          const tags = template.tags.filter((t) => t.name === tagName);
-          if (tags.length === 0) continue;
+          if (!template.tags.some((t) => t.name === tagName)) continue;
           const applies = ownerClasses(this.a, template).some((owner) =>
             (scopedElementsOf(this.a, owner).get(tagName) ?? []).some((e) => e.property === property),
           );
-          if (applies) for (const tag of tags) result.push({ fileName: sf.fileName, start: tag.start, end: tag.end });
+          if (applies) result.push(template);
         }
       }
       return result;
     });
+  }
+
+  /** Every `<tagName>` and `</tagName>` in templates whose `scopedElements` resolve [tagName] to [property]. */
+  private tagUsages(property: ts.ObjectLiteralElementLike, tagName: string): Loc[] {
+    return this.templatesUsing(property, tagName).flatMap((template) => this.tagLocs(template, tagName));
+  }
+
+  private tagLocs(template: LitTemplate, tagName: string): Loc[] {
+    const fileName = template.node.getSourceFile().fileName;
+    return template.tags.filter((t) => t.name === tagName).map((t) => ({ fileName, start: t.start, end: t.end }));
   }
 
   /** Opening tags using [entry], from the `<` to the end of the name. */
@@ -339,8 +348,24 @@ export class LitFeatures {
     const found = this.renameEntries(fileName, offset);
     if (!found) return undefined;
     if (!isCustomElementName(newName)) return { error: `'${newName}' is not a valid custom element name (lowercase, starting with a letter, with a hyphen)` };
+    // A template rendered by several classes (a base class and its subclasses) may resolve the tag through entries of
+    // each: they are renamed together, or the template's tags would no longer match the entries left unrenamed.
+    const entries = [...found.entries];
+    const templates: LitTemplate[] = [];
+    for (let i = 0; i < entries.length; i++) {
+      for (const template of this.templatesUsing(entries[i].property, entries[i].tagName)) {
+        if (templates.includes(template)) continue;
+        templates.push(template);
+        for (const entry of this.entriesFor(template, entries[i].tagName)) {
+          if (!entries.some((e) => e.property === entry.property)) entries.push(entry);
+        }
+      }
+    }
     const edits: TextEdit[] = [];
-    for (const entry of found.entries) {
+    for (const template of templates) {
+      for (const usage of this.tagLocs(template, found.name)) edits.push({ ...usage, newText: newName });
+    }
+    for (const entry of entries) {
       const key = entryKey(entry);
       const sf = key.getSourceFile();
       if (ts.isStringLiteral(key)) {
@@ -348,7 +373,6 @@ export class LitFeatures {
       } else {
         edits.push({ fileName: sf.fileName, start: key.getStart(sf), end: key.end, newText: `'${newName}'` });
       }
-      for (const usage of this.tagUsages(entry.property, entry.tagName)) edits.push({ ...usage, newText: newName });
     }
     return dedupe(edits);
   }

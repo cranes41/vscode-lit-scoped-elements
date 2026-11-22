@@ -38,7 +38,8 @@ class MyCard extends ScopedElementsMixin(LitElement) {
 - **Find All References** (Shift+F12) on a `scopedElements` key lists the tags using it; on a tag, the keys registering
   it and all their tags; on an event name, its dispatches and listeners.
 - **Rename** (F2) a key, or a tag registered by one, renames the key and the matching opening and closing tags in every
-  template it applies to.
+  template it applies to. A template rendered by several classes, such as a base class whose subclasses register the
+  tag again, keeps working: the entries of all those classes are renamed together.
 
 ### Completion
 - `<` in a template suggests the tags available in `scopedElements` (inherited and spread entries included).
@@ -93,7 +94,8 @@ Command: **Lit Scoped Elements: Reload Project** re-reads the settings and the w
 The extension analyzes the workspace with its own copy of the TypeScript 6 compiler API (the last JavaScript version
 of TypeScript; TypeScript 7 drops the plugin API), independently of VS Code's TypeScript service: every JS/TS file of
 the workspace folders outside `node_modules` and `files.exclude`, the files they import, and the event sources. Module
-resolution and path aliases come from the `tsconfig.json` or `jsconfig.json` of the first workspace folder.
+resolution and path aliases come from the `tsconfig.json` or `jsconfig.json` of the first workspace folder. Network paths
+(`\\server\share`, `//server/share`) named by an import, a path alias or a tsconfig `extends` are never read.
 
 ### Limits
 - Tags built at runtime (`unsafeStatic`) aren't seen.
@@ -113,4 +115,4 @@ README lists what to look for.
 
 ## Install
 
-*Extensions view → ⋯ → Install from VSIX…* and select the `.vsix`, or `code --install-extension lit-scoped-elements-1.1.0.vsix`.
+*Extensions view → ⋯ → Install from VSIX…* and select the `.vsix`, or `code --install-extension lit-scoped-elements-1.1.1.vsix`.
