@@ -1,0 +1,116 @@
+# Lit Scoped Elements – VS Code extension
+
+VS Code support for [Open WC scoped elements](https://open-wc.org/docs/development/scoped-elements/) in Lit
+components. The VS Code version of the WebStorm plugin in `../jetbrains-lit-scoped-elements`, with the same analysis.
+
+```js
+class MyCard extends ScopedElementsMixin(LitElement) {
+  static scopedElements = { 'my-button': MyButton };   // F12 / Shift+F12 / F2 on the key
+
+  render() {
+    return html`
+      <my-button @pressed=${this.onPress}>OK</my-button>   <!-- F12: tag -> MyButton, @pressed -> dispatch -->
+      <my-icon></my-icon>                                  <!-- warning: not declared in MyCard.scopedElements -->
+    `;
+  }
+}
+```
+
+## Features
+
+### Navigation (Go to Definition: F12 / Cmd+Click)
+- **Tag → class**: on `<my-button>` or `</my-button>` in an `` html`...` `` template, opens the class registered in
+  `scopedElements`. When no scoped registry has the tag, the class registered globally with
+  `customElements.define('my-button', …)` or `@customElement('my-button')`.
+- **Key → templates**: on a `scopedElements` key (`'my-button'`), lists the tags using it in the templates that entry
+  applies to.
+- **Events**:
+  - `@my-event` in a template → where it is fired. When the tag's class is known, its own dispatches (and its super
+    classes') come first; otherwise every dispatch is listed, since events bubble.
+  - the name in a dispatch → who listens (`@my-event` bindings and `addEventListener('my-event')`).
+  - the name in `addEventListener('my-event')` → where it is fired.
+- **Code lenses** for the same links (the gutter icons of the WebStorm plugin): *Used in 3 templates* on
+  `scopedElements` keys, *Listened to in 2 places* on dispatches, *Fired in 1 place* on `addEventListener` names and
+  `@event` bindings. Turn them off with `litScopedElements.codeLens.enabled`.
+- **Hover** on a tag shows the class it resolves to, its file, and where it is registered.
+
+### Refactoring
+- **Find All References** (Shift+F12) on a `scopedElements` key lists the tags using it; on a tag, the keys registering
+  it and all their tags; on an event name, its dispatches and listeners.
+- **Rename** (F2) a key, or a tag registered by one, renames the key and the matching opening and closing tags in every
+  template it applies to.
+
+### Completion
+- `<` in a template suggests the tags available in `scopedElements` (inherited and spread entries included).
+- `@` on an element suggests the events its class fires.
+- Attribute names on an element suggest its class's reactive properties (`static properties`, the
+  `static get properties()` getter, or `@property()`, inherited ones included; `state` properties are left out):
+  `.prop=${…}` bindings, `attribute=""` (the lowercased name or the `attribute` option), and `?attribute=${…}` for
+  `Boolean` properties. Properties already bound on the element are not suggested again.
+
+### Diagnostics and quick fixes
+| Diagnostic | Default | Setting |
+|---|---|---|
+| **Custom element is not declared in scopedElements**. The quick fix adds the entry with the real class (one registered elsewhere for that tag, a global definition, or a class named after the tag) and imports it. Globally defined elements are skipped unless you turn that option off; tag names can be ignored by regex. | warning | `litScopedElements.diagnostics.missingScopedElement.*` |
+| **Unused scopedElements entry**: faded out, with a quick fix to remove it. | hint | `…unusedScopedElement.severity` |
+| **Event listened to but never fired**: an `@my-event` binding that nothing in the project fires, often a typo. DOM events (`click`, `input`, …) are never reported. | information | `…unknownEvent.*` |
+| **Event fired but never listened to** | off | `…unheardEvent.severity` |
+
+Each severity can be `off`, `hint`, `information`, `warning` or `error`.
+
+### What the extension understands
+- `static scopedElements = {...}` and `static get scopedElements() { return {...}; }`, including getters with
+  several `return` branches (each branch is a possible registry).
+- Spreads: `...super.scopedElements`, `...OtherElement.scopedElements`, `...sharedConstObject`.
+- Inheritance, including through mixins (`class A extends SomeMixin(Base)`), also when the mixin is applied in a
+  variable (`const Mixed = SomeMixin(Base); class A extends Mixed {}`, imported or chained). A template in
+  `Base.render()` also belongs to subclasses that don't redefine `render()` or call `super.render()`, with *their*
+  `scopedElements`.
+- **Sub render functions**: a template in a function or variable outside the class
+  (`function renderRow() { return html`...` }`) belongs to every class calling it, directly or through other
+  functions, in any file. A function no class calls is not checked.
+- Ways to fire an event: `new CustomEvent('x')` / `new Event('x')`, helper calls such as `this.fire('x')`, and
+  `Event` subclasses passing the name to `super('x')` (fired where they are instantiated).
+- Event names: strings, `` `template` `` literals, and constants: variables, static fields, object properties
+  (`Events.CHANGE`, also nested and `as const`), and enum members.
+- Declared events, used when no dispatch is visible (for example in a library): JSDoc `@fires my-event` or
+  `@event my-event` on the element class (the custom elements manifest convention), and entries of a TypeScript
+  event map (`interface HTMLElementEventMap { 'my-event': CustomEvent }`).
+- JavaScript and TypeScript. Interpolations (`${...}`) and HTML comments in templates are ignored.
+
+### Settings
+- `litScopedElements.eventHelpers`: functions whose first argument is a fired event's name (default `fire`, `emit`).
+- `litScopedElements.eventSources`: files and folders also searched for the code firing events, for example one
+  package of `node_modules`, or a folder outside the workspace such as a sibling package of a monorepo. Relative to the
+  first workspace folder, or absolute. Network paths are never read; in an untrusted workspace (Restricted Mode), only
+  paths inside the workspace folder are.
+- `litScopedElements.searchLibraries`: also search the `node_modules` files the project imports for dispatches and
+  global element definitions.
+
+Command: **Lit Scoped Elements: Reload Project** re-reads the settings and the workspace files.
+
+### How it works
+The extension analyzes the workspace with its own copy of the TypeScript 6 compiler API (the last JavaScript version
+of TypeScript; TypeScript 7 drops the plugin API), independently of VS Code's TypeScript service: every JS/TS file of
+the workspace folders outside `node_modules` and `files.exclude`, the files they import, and the event sources. Module
+resolution and path aliases come from the `tsconfig.json` or `jsconfig.json` of the first workspace folder.
+
+### Limits
+- Tags built at runtime (`unsafeStatic`) aren't seen.
+- Diagnostics are computed for open files.
+
+## Build
+
+```bash
+npm install
+npm test             # type-checks, then runs the analysis tests (node:test) on in-memory projects and sample-project
+npm run build        # bundles the extension into dist/extension.js
+npm run package      # typecheck + tests + production bundle + lit-scoped-elements-<version>.vsix
+```
+
+To try it: open this folder in VS Code and press F5 (*Run Extension*): a new window opens on `sample-project`, whose
+README lists what to look for.
+
+## Install
+
+*Extensions view → ⋯ → Install from VSIX…* and select the `.vsix`, or `code --install-extension lit-scoped-elements-1.1.0.vsix`.

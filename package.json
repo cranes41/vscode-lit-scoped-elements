@@ -1,0 +1,173 @@
+{
+  "name": "lit-scoped-elements",
+  "displayName": "Lit Scoped Elements",
+  "description": "Navigation, inspections, and completion for Lit components using Open WC scoped elements, and their events.",
+  "version": "1.1.0",
+  "publisher": "lit-scoped-elements",
+  "icon": "images/icon.png",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "keywords": [
+    "lit",
+    "lit-element",
+    "web components",
+    "open-wc",
+    "scoped elements",
+    "custom elements"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onLanguage:javascript",
+    "onLanguage:typescript",
+    "onLanguage:javascriptreact",
+    "onLanguage:typescriptreact"
+  ],
+  "capabilities": {
+    "virtualWorkspaces": false,
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Event sources outside the workspace folder are only read in trusted workspaces.",
+      "restrictedConfigurations": [
+        "litScopedElements.eventSources"
+      ]
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "litScopedElements.reload",
+        "title": "Reload Project",
+        "category": "Lit Scoped Elements"
+      }
+    ],
+    "configuration": {
+      "title": "Lit Scoped Elements",
+      "properties": {
+        "litScopedElements.eventHelpers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "fire",
+            "emit"
+          ],
+          "markdownDescription": "Functions whose first argument is the name of an event they fire: calls such as `this.fire('my-event')` count as firing the event."
+        },
+        "litScopedElements.searchLibraries": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Also search libraries (`node_modules`) for event dispatches and global element definitions. Only the library files the project imports are searched; add a package to `#litScopedElements.eventSources#` to search all of it."
+        },
+        "litScopedElements.eventSources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "resource",
+          "markdownDescription": "Files and folders also searched for the code firing events, for example one package of `node_modules`, or a folder outside the workspace such as a sibling package of a monorepo. Paths are relative to the first workspace folder, or absolute. Folders outside the workspace are only read in trusted workspaces."
+        },
+        "litScopedElements.codeLens.enabled": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show links above `scopedElements` keys (templates using them), event dispatches (listeners), `addEventListener` calls and `@event` bindings (dispatches)."
+        },
+        "litScopedElements.diagnostics.missingScopedElement.severity": {
+          "type": "string",
+          "enum": [
+            "off",
+            "hint",
+            "information",
+            "warning",
+            "error"
+          ],
+          "default": "warning",
+          "markdownDescription": "Severity of *Custom element is not declared in scopedElements*."
+        },
+        "litScopedElements.diagnostics.missingScopedElement.ignoreGlobalElements": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Don't report elements defined globally (`customElements.define`, `@customElement`)."
+        },
+        "litScopedElements.diagnostics.missingScopedElement.ignoredTags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Tag names never reported as missing from `scopedElements`: regular expressions matching the whole name, e.g. `sl-.*`."
+        },
+        "litScopedElements.diagnostics.unusedScopedElement.severity": {
+          "type": "string",
+          "enum": [
+            "off",
+            "hint",
+            "information",
+            "warning",
+            "error"
+          ],
+          "default": "hint",
+          "markdownDescription": "Severity of *Unused scopedElements entry*. Unused entries are always faded out unless this is `off`."
+        },
+        "litScopedElements.diagnostics.unknownEvent.severity": {
+          "type": "string",
+          "enum": [
+            "off",
+            "hint",
+            "information",
+            "warning",
+            "error"
+          ],
+          "default": "information",
+          "markdownDescription": "Severity of *Event listened to but never fired*: an `@my-event` binding that nothing in the project fires, often a typo. DOM events (`click`, `input`, …) are never reported."
+        },
+        "litScopedElements.diagnostics.unknownEvent.ignoredEvents": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Event names never reported as never fired: regular expressions matching the whole name, e.g. `sl-.*`."
+        },
+        "litScopedElements.diagnostics.unheardEvent.severity": {
+          "type": "string",
+          "enum": [
+            "off",
+            "hint",
+            "information",
+            "warning",
+            "error"
+          ],
+          "default": "off",
+          "markdownDescription": "Severity of *Event fired but never listened to* (off by default: components often fire events for consumers outside the project)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc -p . --noEmit",
+    "pretest": "tsc -p .",
+    "test": "node --test \"out/test/**/*.test.js\"",
+    "test:vscode": "node esbuild.mjs && node test-vscode/run.js",
+    "package": "npm run typecheck && npm test && node esbuild.mjs --production && vsce package --no-dependencies --skip-license --allow-missing-repository",
+    "vscode:prepublish": "node esbuild.mjs --production"
+  },
+  "dependencies": {
+    "typescript": "6.0.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "1.90.0",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^3.0.0",
+    "esbuild": "^0.28.2"
+  }
+}
