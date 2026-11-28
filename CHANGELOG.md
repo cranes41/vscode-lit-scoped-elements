@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.0
+
+The features of the WebStorm plugin 1.2.0:
+
+- Go to Definition (F12) on a property binding (`.prop`, `attribute`, `?attribute`) opens the property's declaration;
+  hover shows its type, attribute, default value and description.
+- Find All References and Rename of a reactive property include its bindings in templates.
+- Hover on `@my-event` shows the classes firing it, its type, its `detail` type and whether it bubbles; `event.detail.`
+  completes the detail keys in event handlers.
+- Completion of `slot="…"` and of `::part(…)` names; diagnostic for unknown slot names.
+- New diagnostics: bindings that don't set the property, `scopedElements` declarations that have no effect, and events
+  listened to where they can't arrive because they don't bubble.
+- The *Lit Components* view in the Explorer lists the components, the elements they register and their events.
+
 ## 1.1.1
 
 - Rename of a tag used in a template shared by several classes (a base class and subclasses registering the tag again)

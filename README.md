@@ -32,7 +32,13 @@ class MyCard extends ScopedElementsMixin(LitElement) {
 - **Code lenses** for the same links (the gutter icons of the WebStorm plugin): *Used in 3 templates* on
   `scopedElements` keys, *Listened to in 2 places* on dispatches, *Fired in 1 place* on `addEventListener` names and
   `@event` bindings. Turn them off with `litScopedElements.codeLens.enabled`.
-- **Hover** on a tag shows the class it resolves to, its file, and where it is registered.
+- **Properties**: F12 on `.prop`, `attribute` or `?attribute` of an element opens the property's declaration in
+  the element's class (or the super class declaring it).
+- **Hover** on a tag shows the class it resolves to, its file, and where it is registered. On a property binding: its
+  type, attribute, default value, JSDoc description and class. On `@my-event`: the classes firing it, the event type
+  (`CustomEvent<{ id: number }>` or an `Event` subclass), the type of its `detail`, and whether it bubbles.
+- **Lit Components view** (Explorer): every class with `scopedElements`, the elements it registers (a registered
+  component shows its own elements in turn), the events it fires and those it listens to. Click to open.
 
 ### Refactoring
 - **Find All References** (Shift+F12) on a `scopedElements` key lists the tags using it; on a tag, the keys registering
@@ -40,6 +46,10 @@ class MyCard extends ScopedElementsMixin(LitElement) {
 - **Rename** (F2) a key, or a tag registered by one, renames the key and the matching opening and closing tags in every
   template it applies to. A template rendered by several classes, such as a base class whose subclasses register the
   tag again, keeps working: the entries of all those classes are renamed together.
+- **Find All References** on a reactive property (its `static properties` entry, its `@property()` field, a field of the
+  same name, or a binding) also lists its bindings in templates; **Rename** (F2) updates them along with TypeScript's
+  rename of the declaration: `.userName` becomes `.fullName`, and the default attribute `username` becomes `fullname`.
+  An attribute set with `attribute: '…'` keeps its name.
 
 ### Completion
 - `<` in a template suggests the tags available in `scopedElements` (inherited and spread entries included).
@@ -48,6 +58,12 @@ class MyCard extends ScopedElementsMixin(LitElement) {
   `static get properties()` getter, or `@property()`, inherited ones included; `state` properties are left out):
   `.prop=${…}` bindings, `attribute=""` (the lowercased name or the `attribute` option), and `?attribute=${…}` for
   `Boolean` properties. Properties already bound on the element are not suggested again.
+- `slot="…"` on a child of a custom element suggests the slots of its class: `<slot name="…">` in its templates (and
+  its super classes') and JSDoc `@slot` tags.
+- `::part(…)` in a `` css`...` `` template, after a tag (`ui-button::part(…)`), suggests the parts of the class
+  registered for that tag: `part="…"` and `exportparts="…"` in its templates, and JSDoc `@csspart` tags.
+- `event.detail.` in an event handler suggests the keys of the detail objects the event is fired with: in
+  `@my-event=${(e) => e.detail.…}` and in a method bound as `@my-event=${this.onSelect}`.
 
 ### Diagnostics and quick fixes
 | Diagnostic | Default | Setting |
@@ -56,6 +72,10 @@ class MyCard extends ScopedElementsMixin(LitElement) {
 | **Unused scopedElements entry**: faded out, with a quick fix to remove it. | hint | `…unusedScopedElement.severity` |
 | **Event listened to but never fired**: an `@my-event` binding that nothing in the project fires, often a typo. DOM events (`click`, `input`, …) are never reported. | information | `…unknownEvent.*` |
 | **Event fired but never listened to** | off | `…unheardEvent.severity` |
+| **Binding that doesn't set the Lit property**: `?size=${…}` on a property whose type isn't boolean, an attribute for a property declared with `attribute: false`, or an attribute named after a property whose attribute has another name (`maxcount` for `attribute: 'max-count'`). Quick fixes switch to the binding that works. | warning | `…propertyBinding.severity` |
+| **scopedElements declaration that has no effect**: not `static`, on a class without `ScopedElementsMixin` (when its whole hierarchy is known), a tag registered twice in the same object (quick fix: remove it), or a value that isn't a custom element class. | warning | `…scopedElementsDeclaration.severity` |
+| **Event listened to where it can't arrive**: `@my-event` on an element that doesn't fire it, when every visible dispatch is created without `bubbles: true`. The quick fix adds `bubbles: true` when the event is fired in one place. | information | `…nonBubblingEvent.severity` |
+| **Unknown slot name**: `slot="…"` naming no slot of the parent element's class. | information | `…unknownSlot.severity` |
 
 Each severity can be `off`, `hint`, `information`, `warning` or `error`.
 
@@ -100,6 +120,10 @@ resolution and path aliases come from the `tsconfig.json` or `jsconfig.json` of 
 ### Limits
 - Tags built at runtime (`unsafeStatic`) aren't seen.
 - Diagnostics are computed for open files.
+- Slots and parts are read from the templates written in the element class and its super classes: those rendered by
+  functions outside the class aren't seen (and *Unknown slot name* then stays silent).
+- `detail` keys come from object literals passed as `detail`; a type written as a TypeScript type argument is shown on
+  hover but its keys aren't completed.
 
 ## Build
 
@@ -115,4 +139,4 @@ README lists what to look for.
 
 ## Install
 
-*Extensions view → ⋯ → Install from VSIX…* and select the `.vsix`, or `code --install-extension lit-scoped-elements-1.1.1.vsix`.
+*Extensions view → ⋯ → Install from VSIX…* and select the `.vsix`, or `code --install-extension lit-scoped-elements-1.2.0.vsix`.

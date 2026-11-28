@@ -2,7 +2,7 @@
   "name": "lit-scoped-elements",
   "displayName": "Lit Scoped Elements",
   "description": "Navigation, inspections, and completion for Lit components using Open WC scoped elements, and their events.",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "publisher": "lit-scoped-elements",
   "icon": "images/icon.png",
   "engines": {
@@ -43,6 +43,12 @@
         "command": "litScopedElements.reload",
         "title": "Reload Project",
         "category": "Lit Scoped Elements"
+      },
+      {
+        "command": "litScopedElements.refreshComponents",
+        "title": "Refresh",
+        "category": "Lit Scoped Elements",
+        "icon": "$(refresh)"
       }
     ],
     "configuration": {
@@ -146,8 +152,79 @@
           ],
           "default": "off",
           "markdownDescription": "Severity of *Event fired but never listened to* (off by default: components often fire events for consumers outside the project)."
+        },
+        "litScopedElements.diagnostics.propertyBinding.severity": {
+          "type": "string",
+          "enum": [
+            "off",
+            "hint",
+            "information",
+            "warning",
+            "error"
+          ],
+          "default": "warning",
+          "markdownDescription": "Severity of *Binding that doesn't set the Lit property*: `?size=${…}` on a property whose type isn't boolean, an attribute for a property declared with `attribute: false`, or an attribute named after a property whose attribute has another name (`maxcount` for `attribute: 'max-count'`)."
+        },
+        "litScopedElements.diagnostics.scopedElementsDeclaration.severity": {
+          "type": "string",
+          "enum": [
+            "off",
+            "hint",
+            "information",
+            "warning",
+            "error"
+          ],
+          "default": "warning",
+          "markdownDescription": "Severity of *scopedElements declaration that has no effect*: not `static`, on a class without `ScopedElementsMixin` (when its whole hierarchy is known), a tag registered twice in the same object, or a value that isn't a custom element class."
+        },
+        "litScopedElements.diagnostics.nonBubblingEvent.severity": {
+          "type": "string",
+          "enum": [
+            "off",
+            "hint",
+            "information",
+            "warning",
+            "error"
+          ],
+          "default": "information",
+          "markdownDescription": "Severity of *Event listened to where it can't arrive*: `@my-event` on an element that doesn't fire it, when every visible dispatch is created without `bubbles: true`."
+        },
+        "litScopedElements.diagnostics.unknownSlot.severity": {
+          "type": "string",
+          "enum": [
+            "off",
+            "hint",
+            "information",
+            "warning",
+            "error"
+          ],
+          "default": "information",
+          "markdownDescription": "Severity of *Unknown slot name*: `slot=\"…\"` naming no slot of the parent element's class."
         }
       }
+    },
+    "views": {
+      "explorer": [
+        {
+          "id": "litScopedElements.components",
+          "name": "Lit Components"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "litScopedElements.refreshComponents",
+          "when": "view == litScopedElements.components",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "litScopedElements.refreshComponents",
+          "when": "false"
+        }
+      ]
     }
   },
   "scripts": {

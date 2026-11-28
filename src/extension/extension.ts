@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { CompletionData, DiagnosticCode, DiagnosticOptions, LitFeatures } from '../core/features';
+import { CompletionData, ComponentData, DiagnosticCode, DiagnosticOptions, LitFeatures } from '../core/features';
 import { TextEdit } from '../core/imports';
 import { Loc } from '../core/syntax';
 import { WorkspaceProject } from './project';
@@ -15,6 +15,10 @@ const SEVERITY_SETTINGS: Record<DiagnosticCode, string> = {
   'unused-scoped-element': 'diagnostics.unusedScopedElement.severity',
   'unknown-event': 'diagnostics.unknownEvent.severity',
   'unheard-event': 'diagnostics.unheardEvent.severity',
+  'property-binding': 'diagnostics.propertyBinding.severity',
+  'scoped-elements-declaration': 'diagnostics.scopedElementsDeclaration.severity',
+  'non-bubbling-event': 'diagnostics.nonBubblingEvent.severity',
+  'unknown-slot': 'diagnostics.unknownSlot.severity',
 };
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
@@ -77,7 +81,33 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.languages.registerHoverProvider(SELECTOR, {
       provideHover: (document, position) =>
         withFeatures((f) => {
-          const hover = f.hover(document.uri.fsPath, document.offsetAt(position));
+          const offset = document.offsetAt(position);
+          const range = (start: number, end: number) => new vscode.Range(document.positionAt(start), document.positionAt(end));
+          const property = f.propertyHover(document.uri.fsPath, offset);
+          if (property) {
+            const markdown = new vscode.MarkdownString();
+            for (const p of property.properties) {
+              markdown.appendCodeblock(`${p.owner}.${p.name}${p.type ? `: ${p.type}` : ''}`, 'typescript');
+              if (p.description) markdown.appendMarkdown(`${escape(p.description)}\n\n`);
+              markdown.appendMarkdown(`**Attribute:** ${p.attribute ? `\`${p.attribute}\`` : 'none (attribute: false)'}  \n`);
+              if (p.defaultValue) markdown.appendMarkdown(`**Default:** \`${p.defaultValue.replace(/`/g, "'")}\`  \n`);
+              markdown.appendMarkdown(`**Declared in:** \`${p.owner}\` — ${escape(p.file)}\n\n`);
+            }
+            return new vscode.Hover(markdown, range(property.start, property.end));
+          }
+          const event = f.eventHover(document.uri.fsPath, offset);
+          if (event) {
+            const markdown = new vscode.MarkdownString();
+            markdown.appendCodeblock(`@${event.eventName}`, 'html');
+            for (const d of event.dispatches) {
+              markdown.appendMarkdown(`\n\n**Fired by:** \`${d.firedBy}\` — ${escape(d.file)}  \n`);
+              if (d.eventType) markdown.appendMarkdown(`**Event:** \`${d.eventType.replace(/`/g, "'")}\`  \n`);
+              if (d.detailType) markdown.appendMarkdown(`**Detail:** \`${d.detailType.replace(/`/g, "'")}\`  \n`);
+              if (d.bubbles !== undefined) markdown.appendMarkdown(`**Options:** ${[d.bubbles ? 'bubbles' : "doesn't bubble", d.composed ? 'composed' : ''].filter(Boolean).join(', ')}`);
+            }
+            return new vscode.Hover(markdown, range(event.start, event.end));
+          }
+          const hover = f.hover(document.uri.fsPath, offset);
           if (!hover) return undefined;
           const markdown = new vscode.MarkdownString();
           markdown.appendCodeblock(`<${hover.tagName}>`, 'html');
@@ -108,6 +138,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       '@',
       '.',
       '?',
+      '"',
+      "'",
+      '(',
     ),
   );
 
@@ -124,6 +157,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       unknownEvent: on('unknown-event'),
       ignoredEvents: config.get<string[]>('diagnostics.unknownEvent.ignoredEvents', []),
       unheardEvent: on('unheard-event'),
+      propertyBinding: on('property-binding'),
+      scopedElementsDeclaration: on('scoped-elements-declaration'),
+      nonBubblingEvent: on('non-bubbling-event'),
+      unknownSlot: on('unknown-slot'),
     };
   };
 
@@ -210,6 +247,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
   );
 
+  // ------------------------------------------------------------------ components view
+
+  const components = new ComponentsProvider(() => withFeatures((f) => ({ f, data: f.components() })));
+  context.subscriptions.push(
+    vscode.window.createTreeView('litScopedElements.components', { treeDataProvider: components, showCollapseAll: true }),
+    lensChanged.event(() => components.refresh()),
+    vscode.commands.registerCommand('litScopedElements.refreshComponents', () => components.refresh()),
+    vscode.commands.registerCommand('litScopedElements.openLocation', (location: vscode.Location) =>
+      vscode.window.showTextDocument(location.uri, { selection: location.range }),
+    ),
+  );
+
   context.subscriptions.push(
     vscode.commands.registerCommand('litScopedElements.reload', () => {
       project.reload();
@@ -250,6 +299,9 @@ function completionItem(data: CompletionData, range: vscode.Range, hasValue: boo
     property: vscode.CompletionItemKind.Property,
     attribute: vscode.CompletionItemKind.Field,
     booleanAttribute: vscode.CompletionItemKind.Field,
+    slot: vscode.CompletionItemKind.Value,
+    part: vscode.CompletionItemKind.Value,
+    detailKey: vscode.CompletionItemKind.Property,
   };
   const item = new vscode.CompletionItem(label, kinds[data.kind]);
   item.range = range;
@@ -282,6 +334,81 @@ function toWorkspaceEdit(f: LitFeatures, edits: TextEdit[]): vscode.WorkspaceEdi
     edit.replace(vscode.Uri.file(e.fileName), new vscode.Range(toPosition(f, e.fileName, e.start), toPosition(f, e.fileName, e.end)), e.newText);
   }
   return edit;
+}
+
+type ComponentNode =
+  | { kind: 'component'; component: ComponentData; depth: number; path: string[] }
+  | { kind: 'element'; element: ComponentData['elements'][number]; nested?: ComponentData; depth: number; path: string[] }
+  | { kind: 'events'; label: string; names: string[] };
+
+/** Nesting of components shown under their parents' elements (each also has its own top-level node). */
+const MAX_COMPONENT_DEPTH = 4;
+
+/**
+ * The Lit Components view: every class with `scopedElements`, the elements it registers (a registered component shows
+ * its own elements in turn), the events it fires and those it listens to.
+ */
+class ComponentsProvider implements vscode.TreeDataProvider<ComponentNode> {
+  private readonly changed = new vscode.EventEmitter<void>();
+  readonly onDidChangeTreeData = this.changed.event;
+  private cache: { f: LitFeatures; data: ComponentData[] } | undefined;
+
+  constructor(private readonly compute: () => { f: LitFeatures; data: ComponentData[] } | undefined) {}
+
+  refresh(): void {
+    this.cache = undefined;
+    this.changed.fire();
+  }
+
+  private current() {
+    return (this.cache ??= this.compute());
+  }
+
+  getChildren(node?: ComponentNode): ComponentNode[] {
+    const current = this.current();
+    if (!current) return [];
+    const all = current.data;
+    if (!node) return all.map((component) => ({ kind: 'component', component, depth: 0, path: [component.loc.fileName + component.name] }));
+    const childrenOf = (component: ComponentData, depth: number, path: string[]): ComponentNode[] => {
+      const result: ComponentNode[] = component.elements.map((element) => {
+        const nested = element.target && all.find((c) => c.loc.fileName === element.target!.fileName && c.loc.start === element.target!.start);
+        const key = nested ? nested.loc.fileName + nested.name : undefined;
+        const usable = nested && depth + 1 < MAX_COMPONENT_DEPTH && !path.includes(key!) ? nested : undefined;
+        return { kind: 'element', element, nested: usable, depth: depth + 1, path: usable ? [...path, key!] : path };
+      });
+      if (component.fires.length > 0) result.push({ kind: 'events', label: 'fires', names: component.fires });
+      if (component.listens.length > 0) result.push({ kind: 'events', label: 'listens to', names: component.listens });
+      return result;
+    };
+    if (node.kind === 'component') return childrenOf(node.component, node.depth, node.path);
+    if (node.kind === 'element' && node.nested) return childrenOf(node.nested, node.depth, node.path);
+    return [];
+  }
+
+  getTreeItem(node: ComponentNode): vscode.TreeItem {
+    const f = this.current()?.f;
+    const open = (target: { fileName: string; start: number; end: number } | undefined): vscode.Command | undefined =>
+      f && target ? { title: 'Open', command: 'litScopedElements.openLocation', arguments: [toLocation(f, target)] } : undefined;
+    if (node.kind === 'component') {
+      const item = new vscode.TreeItem(node.component.name, vscode.TreeItemCollapsibleState.Collapsed);
+      item.description = vscode.workspace.asRelativePath(node.component.loc.fileName);
+      item.iconPath = new vscode.ThemeIcon('symbol-class');
+      item.command = open(node.component.loc);
+      return item;
+    }
+    if (node.kind === 'element') {
+      const state = node.nested ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None;
+      const item = new vscode.TreeItem(`<${node.element.tagName}>`, state);
+      item.description = node.element.className ?? '?';
+      item.iconPath = new vscode.ThemeIcon('symbol-field');
+      item.command = open(node.element.target ?? node.element.loc);
+      return item;
+    }
+    const item = new vscode.TreeItem(node.names.join(', '));
+    item.description = node.label;
+    item.iconPath = new vscode.ThemeIcon('symbol-event');
+    return item;
+  }
 }
 
 function escape(text: string): string {

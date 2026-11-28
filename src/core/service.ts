@@ -138,7 +138,9 @@ export class LitService {
     const program = this.service.getProgram();
     if (!program) return undefined;
     const settings = this.options.settings ?? DEFAULT_SETTINGS;
-    return new LitFeatures(analyzerFor(program, settings, this.options.environment, this.options.settingsKey ?? JSON.stringify(settings)));
+    const analyzer = analyzerFor(program, settings, this.options.environment, this.options.settingsKey ?? JSON.stringify(settings));
+    // The language service renames a property's declaration and its uses in code; the features add the templates.
+    return new LitFeatures(analyzer, (fileName, offset) => this.service.findRenameLocations(fileName, offset, false, false, {}));
   }
 
   /** Forgets cached file contents (after files changed outside the editor). */

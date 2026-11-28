@@ -6,7 +6,10 @@ import { dispatchedEventName, eventsFiredBy, findDispatches, findListeners, list
 import { factsOf } from './facts';
 import { importEdit, TextEdit } from './imports';
 import { isNativeEvent } from './nativeEvents';
-import { isBooleanProperty, propertiesOf } from './properties';
+import { declarationName, defaultValue, description, isBooleanProperty, isKnownNonBoolean, LitProperty, propertiesOf } from './properties';
+import { attributeAt, attributeValueAt, attributesOf, BoundAttribute, customElementAttributes, fullStart, parentElement } from './attributes';
+import { declarationProblems } from './declarations';
+import { bubbles, composed, detailKeys, detailType, dispatchSummary, EventDispatch, eventsHandledBy, eventType, isCssTemplate, shapeOf } from './eventDetails';
 import {
   entryKey,
   entryValue,
@@ -18,11 +21,21 @@ import {
   ScopedElementEntry,
   scopedElementsOf,
   usesScopedElements,
+  classHierarchy,
+  declarationExpressions,
 } from './scopedElements';
 import { ClassLike, className, enclosingClass, isClassLike, isCustomElementName, literalString, Loc, nameText, nodeAt, unwrap } from './syntax';
-import { EventBinding, LitTemplate, markupContextAt, TagOccurrence } from './templates';
+import { EventBinding, LitTemplate, markupContextAt, parseTemplate, TagOccurrence } from './templates';
 
-export type DiagnosticCode = 'missing-scoped-element' | 'unused-scoped-element' | 'unknown-event' | 'unheard-event';
+export type DiagnosticCode =
+  | 'missing-scoped-element'
+  | 'unused-scoped-element'
+  | 'unknown-event'
+  | 'unheard-event'
+  | 'property-binding'
+  | 'scoped-elements-declaration'
+  | 'non-bubbling-event'
+  | 'unknown-slot';
 
 export interface LitDiagnostic {
   code: DiagnosticCode;
@@ -39,6 +52,10 @@ export interface DiagnosticOptions {
   unknownEvent: boolean;
   ignoredEvents: string[];
   unheardEvent: boolean;
+  propertyBinding?: boolean;
+  scopedElementsDeclaration?: boolean;
+  nonBubblingEvent?: boolean;
+  unknownSlot?: boolean;
 }
 
 export const DEFAULT_DIAGNOSTIC_OPTIONS: DiagnosticOptions = {
@@ -49,6 +66,10 @@ export const DEFAULT_DIAGNOSTIC_OPTIONS: DiagnosticOptions = {
   unknownEvent: true,
   ignoredEvents: [],
   unheardEvent: false,
+  propertyBinding: true,
+  scopedElementsDeclaration: true,
+  nonBubblingEvent: true,
+  unknownSlot: true,
 };
 
 export interface CodeFix {
@@ -59,7 +80,7 @@ export interface CodeFix {
   preferred: boolean;
 }
 
-export type CompletionKind = 'tag' | 'event' | 'property' | 'attribute' | 'booleanAttribute';
+export type CompletionKind = 'tag' | 'event' | 'property' | 'attribute' | 'booleanAttribute' | 'slot' | 'part' | 'detailKey';
 
 export interface CompletionData {
   label: string;
@@ -92,6 +113,30 @@ export interface HoverResult {
   registrations: Registration[];
 }
 
+/** Hover on a property binding: what the bound properties are. */
+export interface PropertyHoverResult {
+  start: number;
+  end: number;
+  properties: { owner: string; name: string; type?: string; attribute?: string; defaultValue?: string; description?: string; file: string }[];
+}
+
+/** Hover on an `@event` binding: who fires it and what it carries. */
+export interface EventHoverResult {
+  start: number;
+  end: number;
+  eventName: string;
+  dispatches: { firedBy: string; file: string; eventType?: string; detailType?: string; bubbles?: boolean; composed: boolean }[];
+}
+
+/** A component of the project, for the Lit Components view. */
+export interface ComponentData {
+  name: string;
+  loc: Loc;
+  elements: { tagName: string; className?: string; loc: Loc; target?: Loc }[];
+  fires: string[];
+  listens: string[];
+}
+
 export interface RenameTarget {
   start: number;
   end: number;
@@ -117,11 +162,28 @@ const MESSAGES = {
   usedIn: (n: number) => `Used in ${n} ${n === 1 ? 'template' : 'templates'}`,
   listenedIn: (n: number) => `Listened to in ${n} ${n === 1 ? 'place' : 'places'}`,
   firedIn: (n: number) => `Fired in ${n} ${n === 1 ? 'place' : 'places'}`,
+  notBoolean: (name: string, cls: string, type: string) => `'${name}' of ${cls} has type ${type}, not Boolean: ?${name} only adds or removes the attribute`,
+  noAttribute: (name: string, cls: string) => `Property '${name}' of ${cls} is declared with attribute: false: no attribute sets it`,
+  otherAttribute: (written: string, name: string, cls: string, attribute: string) => `'${written}' doesn't set '${name}' of ${cls}, whose attribute is '${attribute}'`,
+  useAttribute: (name: string) => `Use the attribute binding ${name}=`,
+  useProperty: (name: string) => `Use the property binding .${name}=`,
+  useName: (name: string) => `Use '${name}'`,
+  nonBubbling: (name: string, tag: string) => `'${name}' is fired without bubbles: true and <${tag}> doesn't fire it itself, so this listener never hears it`,
+  addBubbles: () => "Add 'bubbles: true' to the event",
+  unknownSlot: (tag: string, name: string, known: string[]) =>
+    known.length > 0 ? `<${tag}> has no slot named '${name}' (slots: ${known.join(', ')}): this content is not displayed` : `<${tag}> has no slot named '${name}': this content is not displayed`,
+  invalidProperty: (name: string) => `'${name}' is not a valid property name`,
 };
+
+/** Finds where a rename of the declaration at a file offset applies in code: the language service's rename. */
+export type RenameLocations = (fileName: string, offset: number) => readonly ts.RenameLocation[] | undefined;
 
 /** The editor features, on file names and offsets. */
 export class LitFeatures {
-  constructor(readonly a: Analyzer) {}
+  constructor(
+    readonly a: Analyzer,
+    private readonly renameLocations?: RenameLocations,
+  ) {}
 
   // ------------------------------------------------------------------ lookups
 
@@ -266,6 +328,8 @@ export class LitFeatures {
       if (tag) return nonEmpty(this.tagTargets(template, tag.name).map((n) => this.targetLoc(n)));
       const binding = this.bindingAt(template, offset);
       if (binding) return nonEmpty(findDispatches(this.a, binding.eventName, this.tagClasses(template, binding.tagName)));
+      const attribute = attributeAt(template, offset);
+      if (attribute) return nonEmpty(this.propertiesSetBy(template, attribute).map((p) => loc(declarationName(p))));
       return undefined;
     }
     const key = this.scopedKeyAt(sf, offset);
@@ -299,10 +363,15 @@ export class LitFeatures {
       }
       const binding = this.bindingAt(template, offset);
       if (binding) return this.eventReferences(binding.eventName);
+      const attribute = attributeAt(template, offset);
+      const properties = attribute ? this.propertiesSetBy(template, attribute) : [];
+      if (properties.length > 0) return dedupe(properties.flatMap((p) => [loc(declarationName(p)), ...this.propertyBindings(p).map((b) => this.bindingLoc(b))]));
       return undefined;
     }
     const key = this.scopedKeyAt(sf, offset);
     if (key) return this.tagUsages(key.property, key.tagName);
+    const declared = this.propertyDeclaredAt(sf, offset);
+    if (declared) return nonEmpty(this.propertyBindings(declared).map((b) => this.bindingLoc(b)));
     const literal = this.stringArgumentAt(sf, offset);
     if (literal) {
       const name = dispatchedEventName(this.a, literal) ?? listenedEventName(literal);
@@ -337,7 +406,9 @@ export class LitFeatures {
 
   prepareRename(fileName: string, offset: number): RenameTarget | undefined {
     const found = this.renameEntries(fileName, offset);
-    return found && { start: found.start, end: found.end, placeholder: found.name };
+    if (found) return { start: found.start, end: found.end, placeholder: found.name };
+    const property = this.renameProperty(fileName, offset);
+    return property && { start: property.start, end: property.end, placeholder: property.property.name };
   }
 
   /**
@@ -346,7 +417,7 @@ export class LitFeatures {
    */
   rename(fileName: string, offset: number, newName: string): TextEdit[] | { error: string } | undefined {
     const found = this.renameEntries(fileName, offset);
-    if (!found) return undefined;
+    if (!found) return this.renamePropertyEdits(fileName, offset, newName);
     if (!isCustomElementName(newName)) return { error: `'${newName}' is not a valid custom element name (lowercase, starting with a letter, with a hyphen)` };
     // A template rendered by several classes (a base class and its subclasses) may resolve the tag through entries of
     // each: they are renamed together, or the template's tags would no longer match the entries left unrenamed.
@@ -388,8 +459,12 @@ export class LitFeatures {
   completions(fileName: string, offset: number): CompletionResult | undefined {
     const sf = this.sourceFile(fileName);
     if (!sf) return undefined;
+    const detail = this.detailCompletions(sf, offset);
+    if (detail) return detail;
     const template = this.templateAt(sf, offset);
-    if (!template) return undefined;
+    if (!template) return this.partCompletions(sf, offset);
+    const slots = this.slotCompletions(template, offset);
+    if (slots) return slots;
     const context = markupContextAt(template, offset - template.start);
     if (!context) return undefined;
     const start = template.start + context.prefixStart;
@@ -527,6 +602,28 @@ export class LitFeatures {
         result.push({ code: 'unheard-event', start: argument.getStart(sf), end: argument.end, message: MESSAGES.unheardEvent(name) });
       }
     }
+    if (options.propertyBinding !== false) {
+      for (const problem of this.bindingProblems(sf)) {
+        result.push({ code: 'property-binding', start: fullStart(problem.attribute), end: problem.attribute.nameEnd, message: problem.message });
+      }
+    }
+    if (options.scopedElementsDeclaration !== false) {
+      for (const cls of factsOf(sf).classes) {
+        for (const problem of declarationProblems(this.a, cls)) {
+          result.push({ code: 'scoped-elements-declaration', start: problem.node.getStart(sf), end: problem.node.end, message: problem.message });
+        }
+      }
+    }
+    if (options.nonBubblingEvent !== false) {
+      for (const { binding } of this.nonBubblingBindings(sf)) {
+        result.push({ code: 'non-bubbling-event', start: binding.start, end: binding.end, message: MESSAGES.nonBubbling(binding.eventName, binding.tagName) });
+      }
+    }
+    if (options.unknownSlot !== false) {
+      for (const problem of this.unknownSlots(sf)) {
+        result.push({ code: 'unknown-slot', start: problem.attribute.valueStart!, end: problem.attribute.valueEnd!, message: problem.message });
+      }
+    }
     return result;
   }
 
@@ -601,6 +698,29 @@ export class LitFeatures {
         fixes.push({ title: MESSAGES.removeFix(entry.tagName), code: 'unused-scoped-element', edits: [removeEntryEdit(entry)], preferred: true });
       }
     }
+    if (options.propertyBinding !== false) {
+      for (const problem of this.bindingProblems(sf)) {
+        const a = problem.attribute;
+        if (!problem.fix || !overlaps(fullStart(a), a.nameEnd)) continue;
+        fixes.push({ title: problem.fix.title, code: 'property-binding', edits: [{ fileName: sf.fileName, start: fullStart(a), end: a.nameEnd, newText: problem.fix.newText }], preferred: true });
+      }
+    }
+    if (options.scopedElementsDeclaration !== false) {
+      for (const cls of factsOf(sf).classes) {
+        for (const problem of declarationProblems(this.a, cls)) {
+          if (problem.kind !== 'duplicate' || !problem.entry || !overlaps(problem.node.getStart(sf), problem.node.end)) continue;
+          const tagName = nameText(problem.entry.name) ?? '';
+          fixes.push({ title: MESSAGES.removeFix(tagName), code: 'scoped-elements-declaration', edits: [removeEntryEdit({ tagName, property: problem.entry })], preferred: true });
+        }
+      }
+    }
+    if (options.nonBubblingEvent !== false) {
+      for (const { binding, dispatches } of this.nonBubblingBindings(sf)) {
+        if (dispatches.length !== 1 || !overlaps(binding.start, binding.end)) continue;
+        const edit = this.addBubblesEdit(dispatches[0]);
+        if (edit) fixes.push({ title: MESSAGES.addBubbles(), code: 'non-bubbling-event', edits: [edit], preferred: true });
+      }
+    }
     return fixes;
   }
 
@@ -643,6 +763,364 @@ export class LitFeatures {
       if (edit) edits.push(edit);
     }
     return edits;
+  }
+
+  // ------------------------------------------------------------------ properties
+
+  /** The Lit properties [attribute] sets on its element (none for events and elements of unknown classes). */
+  private propertiesSetBy(template: LitTemplate, attribute: BoundAttribute): LitProperty[] {
+    if (attribute.prefix === '@' || !isCustomElementName(attribute.tagName)) return [];
+    const result: LitProperty[] = [];
+    for (const cls of this.tagClasses(template, attribute.tagName)) {
+      for (const property of propertiesOf(this.a, cls)) {
+        if (isSetBy(property, attribute) && !result.some((p) => p.declaration === property.declaration)) result.push(property);
+      }
+    }
+    return result;
+  }
+
+  /** Bindings of [property] in the templates: attributes on elements whose class (or a super class) declares it. */
+  private propertyBindings(property: LitProperty): { template: LitTemplate; attribute: BoundAttribute }[] {
+    return this.a.memo('propertyBindings', property.declaration, () => {
+      const result: { template: LitTemplate; attribute: BoundAttribute }[] = [];
+      const names = [property.name, property.attribute].filter((n): n is string => !!n).map((n) => n.toLowerCase());
+      for (const sf of this.a.searchFiles()) {
+        const lower = sf.text.toLowerCase();
+        if (!names.some((n) => lower.includes(n))) continue;
+        for (const template of factsOf(sf).templates) {
+          const applies = new Map<string, boolean>();
+          for (const attribute of customElementAttributes(template)) {
+            if (!isSetBy(property, attribute)) continue;
+            let sets = applies.get(attribute.tagName);
+            if (sets === undefined) {
+              sets = this.tagClasses(template, attribute.tagName).some((cls) => propertiesOf(this.a, cls).some((p) => p.declaration === property.declaration));
+              applies.set(attribute.tagName, sets);
+            }
+            if (sets) result.push({ template, attribute });
+          }
+        }
+      }
+      return result;
+    });
+  }
+
+  private bindingLoc(binding: { template: LitTemplate; attribute: BoundAttribute }): Loc {
+    return { fileName: binding.template.node.getSourceFile().fileName, start: binding.attribute.nameStart, end: binding.attribute.nameEnd };
+  }
+
+  /**
+   * The Lit property declared at [offset] outside templates: its `static properties` entry, its decorated member, a
+   * field or accessor of the same class named like it, or a reference to one of those (`this.userName`).
+   */
+  private propertyDeclaredAt(sf: ts.SourceFile, offset: number): LitProperty | undefined {
+    const node = nodeAt(sf, offset);
+    if (!node || !(ts.isIdentifier(node) || ts.isStringLiteral(node) || ts.isPrivateIdentifier(node))) return undefined;
+    const direct = this.propertyOfDeclaration(node.parent);
+    if (direct && (direct.declaration as ts.NamedDeclaration).name === node) return direct;
+    if (direct && ts.isClassElement(node.parent) && node.parent.name === node) return direct;
+    const declaration = this.a.resolveDeclaration(node);
+    if (!declaration) return undefined;
+    if (ts.isPropertyAccessExpression(declaration) && declaration.expression.kind === ts.SyntaxKind.ThisKeyword) {
+      const cls = enclosingClass(declaration);
+      return cls ? propertiesOf(this.a, cls).find((p) => p.ownerClass === cls && p.name === declaration.name.text) : undefined;
+    }
+    return this.propertyOfDeclaration(declaration);
+  }
+
+  /** The Lit property [node] declares: a `static properties` entry, a decorated member, or a member named like one. */
+  private propertyOfDeclaration(node: ts.Node | undefined): LitProperty | undefined {
+    if (!node) return undefined;
+    const cls = enclosingClass(node);
+    if (!cls) return undefined;
+    const own = propertiesOf(this.a, cls).filter((p) => p.ownerClass === cls);
+    const exact = own.find((p) => p.declaration === node);
+    if (exact) return exact;
+    if (ts.isClassElement(node) && node.parent === cls) {
+      const name = nameText(node.name);
+      return own.find((p) => p.name === name);
+    }
+    return undefined;
+  }
+
+  /** The property a rename at [offset] applies to, with the range of the name there. */
+  private renameProperty(fileName: string, offset: number): { property: LitProperty; start: number; end: number } | undefined {
+    const sf = this.sourceFile(fileName);
+    if (!sf || !this.renameLocations) return undefined;
+    const template = this.templateAt(sf, offset);
+    if (template) {
+      if (this.tagAt(template, offset) || this.bindingAt(template, offset)) return undefined;
+      const attribute = attributeAt(template, offset);
+      if (!attribute) return undefined;
+      const [property] = this.propertiesSetBy(template, attribute);
+      // An attribute named by `attribute: '…'` doesn't follow the property's name.
+      if (!property || (attribute.prefix !== '.' && property.attributeExplicit)) return undefined;
+      return { property, start: attribute.nameStart, end: attribute.nameEnd };
+    }
+    const property = this.propertyDeclaredAt(sf, offset);
+    const node = nodeAt(sf, offset);
+    if (!property || !node) return undefined;
+    const quoted = ts.isStringLiteral(node) ? 1 : 0;
+    return { property, start: node.getStart(sf) + quoted, end: node.end - quoted };
+  }
+
+  /**
+   * Renaming a Lit property: the language service's rename of its declaration and uses in code, plus its bindings in
+   * templates. `.oldName` becomes `.newName`, a default attribute (the lowercased name) the lowercased new name, and an
+   * attribute named by `attribute: '…'` stays.
+   */
+  private renamePropertyEdits(fileName: string, offset: number, newName: string): TextEdit[] | { error: string } | undefined {
+    const found = this.renameProperty(fileName, offset);
+    if (!found) return undefined;
+    if (!/^[A-Za-z_$][\w$]*$/.test(newName)) return { error: MESSAGES.invalidProperty(newName) };
+    const property = found.property;
+    const name = declarationName(property);
+    const sf = name.getSourceFile();
+    const edits: TextEdit[] = [];
+    for (const location of this.renameLocations!(sf.fileName, name.getStart(sf) + (ts.isStringLiteral(name) ? 1 : 0)) ?? []) {
+      edits.push({ fileName: location.fileName, start: location.textSpan.start, end: location.textSpan.start + location.textSpan.length, newText: newName });
+    }
+    if (edits.length === 0) {
+      const quoted = ts.isStringLiteral(name) ? 1 : 0;
+      edits.push({ fileName: sf.fileName, start: name.getStart(sf) + quoted, end: name.end - quoted, newText: newName });
+    }
+    for (const binding of this.propertyBindings(property)) {
+      const attribute = binding.attribute;
+      if (attribute.prefix !== '.' && property.attributeExplicit) continue;
+      edits.push({ ...this.bindingLoc(binding), newText: attribute.prefix === '.' ? newName : newName.toLowerCase() });
+    }
+    return dedupe(edits);
+  }
+
+  /** Hover on `.prop`, `attribute` or `?attribute` of an element: the properties it sets. */
+  propertyHover(fileName: string, offset: number): PropertyHoverResult | undefined {
+    const sf = this.sourceFile(fileName);
+    const template = sf && this.templateAt(sf, offset);
+    if (!template || this.tagAt(template, offset)) return undefined;
+    const attribute = attributeAt(template, offset);
+    if (!attribute) return undefined;
+    const properties = this.propertiesSetBy(template, attribute);
+    if (properties.length === 0) return undefined;
+    return {
+      start: fullStart(attribute),
+      end: attribute.nameEnd,
+      properties: properties.map((p) => ({
+        owner: p.owner ?? '?',
+        name: p.name,
+        type: p.type,
+        attribute: p.attribute,
+        defaultValue: defaultValue(p),
+        description: description(p),
+        file: path.basename(p.ownerClass.getSourceFile().fileName),
+      })),
+    };
+  }
+
+  // ------------------------------------------------------------------ events
+
+  /** Hover on `@event`: the classes firing it, the event and detail types, and whether it bubbles. */
+  eventHover(fileName: string, offset: number): EventHoverResult | undefined {
+    const sf = this.sourceFile(fileName);
+    const template = sf && this.templateAt(sf, offset);
+    const binding = template && this.bindingAt(template, offset);
+    if (!binding) return undefined;
+    const dispatches = dispatchSummary(this.a, binding.eventName).dispatches;
+    if (dispatches.length === 0) return undefined;
+    return {
+      start: binding.start,
+      end: binding.end,
+      eventName: binding.eventName,
+      dispatches: dispatches.slice(0, 5).map((d) => ({
+        firedBy: (d.firedBy && className(d.firedBy)) ?? path.basename(d.call.getSourceFile().fileName),
+        file: path.basename(d.call.getSourceFile().fileName),
+        eventType: eventType(this.a, d),
+        detailType: detailType(this.a, d),
+        bubbles: bubbles(d),
+        composed: composed(d),
+      })),
+    };
+  }
+
+  /** `event.detail.` in an event handler: the keys of the detail objects the event is fired with. */
+  private detailCompletions(sf: ts.SourceFile, offset: number): CompletionResult | undefined {
+    const before = sf.text.slice(Math.max(0, offset - 200), offset);
+    const match = /([A-Za-z_$][\w$]*)\s*\.\s*detail\s*\.\s*([\w$]*)$/.exec(before);
+    if (!match) return undefined;
+    const typed = match[2];
+    const eventStart = offset - match[0].length;
+    const identifier = nodeAt(sf, eventStart + 1);
+    if (!identifier || !ts.isIdentifier(identifier) || identifier.text !== match[1]) return undefined;
+    const parameter = this.a.resolveDeclaration(identifier);
+    if (!parameter || !ts.isParameter(parameter)) return undefined;
+    const fn = parameter.parent;
+    if (!ts.isFunctionLike(fn) || fn.parameters[0] !== parameter) return undefined;
+    const items: CompletionData[] = [];
+    for (const eventName of eventsHandledBy(fn as ts.FunctionLikeDeclaration)) {
+      for (const [key, type] of detailKeys(this.a, eventName)) {
+        if (!items.some((i) => i.label === key)) items.push({ label: key, kind: 'detailKey', detail: type, description: `detail of '${eventName}'` });
+      }
+    }
+    return items.length > 0 ? { start: offset - typed.length, end: offset, hasValue: true, items } : undefined;
+  }
+
+  // ------------------------------------------------------------------ slots and parts
+
+  private shape(cls: ClassLike) {
+    return shapeOf(this.a, cls, classHierarchy(this.a, cls));
+  }
+
+  /** `slot="…"` on a child of a custom element: the slots of the element's class. */
+  private slotCompletions(template: LitTemplate, offset: number): CompletionResult | undefined {
+    const attribute = attributeValueAt(template, offset);
+    if (!attribute || attribute.name !== 'slot' || attribute.prefix !== '') return undefined;
+    const parent = parentElement(template, attribute.tagStart);
+    if (!parent || !isCustomElementName(parent.name)) return undefined;
+    const items: CompletionData[] = [];
+    for (const cls of this.tagClasses(template, parent.name)) {
+      for (const slot of this.shape(cls).slots) {
+        if (!items.some((i) => i.label === slot)) items.push({ label: slot, kind: 'slot', detail: `<${parent.name}>`, description: className(cls) });
+      }
+    }
+    return items.length > 0 ? { start: attribute.valueStart!, end: attribute.valueEnd!, hasValue: true, items } : undefined;
+  }
+
+  /** `tag::part(…)` in a `css` template: the parts of the class registered for the tag. */
+  private partCompletions(sf: ts.SourceFile, offset: number): CompletionResult | undefined {
+    const node = nodeAt(sf, offset);
+    let tagged: ts.Node | undefined = node;
+    while (tagged && !ts.isTaggedTemplateExpression(tagged)) tagged = tagged.parent;
+    if (!tagged || !ts.isTaggedTemplateExpression(tagged) || !isCssTemplate(tagged)) return undefined;
+    const before = sf.text.slice(tagged.template.getStart(sf), offset);
+    const match = /([a-z][a-z0-9._]*-[a-z0-9._\-]*)::part\(\s*([\w-]*)$/.exec(before);
+    if (!match) return undefined;
+    const template = parseTemplate(sf, tagged.template);
+    const items: CompletionData[] = [];
+    for (const cls of this.tagClasses(template, match[1])) {
+      for (const part of this.shape(cls).parts) {
+        if (!items.some((i) => i.label === part)) items.push({ label: part, kind: 'part', detail: className(cls), description: `<${match[1]}>` });
+      }
+    }
+    return items.length > 0 ? { start: offset - match[2].length, end: offset, hasValue: true, items } : undefined;
+  }
+
+  // ------------------------------------------------------------------ components
+
+  /** The classes of the project with their own `scopedElements`: the elements they register and their events. */
+  components(): ComponentData[] {
+    const result: ComponentData[] = [];
+    for (const sf of this.a.projectFiles()) {
+      const facts = factsOf(sf);
+      if (facts.registrations.length === 0 && !sf.text.includes('scopedElements')) continue;
+      for (const cls of facts.classes) {
+        if (declarationExpressions(cls).length === 0) continue;
+        const elements: ComponentData['elements'] = [];
+        for (const [tagName, entries] of scopedElementsOf(this.a, cls)) {
+          for (const entry of entries) {
+            const target = resolveElementClassLike(this.a, entry);
+            elements.push({ tagName, className: target && className(target), loc: loc(entryKey(entry)), target: target && this.targetLoc(target) });
+          }
+        }
+        elements.sort((x, y) => x.tagName.localeCompare(y.tagName));
+        const listens = new Set<string>();
+        for (const template of facts.templates) {
+          if (template.start < cls.pos || template.end > cls.end) continue;
+          for (const binding of template.bindings) if (!isNativeEvent(binding.eventName)) listens.add(binding.eventName);
+        }
+        result.push({ name: className(cls) ?? '?', loc: this.targetLoc(cls), elements, fires: [...eventsFiredBy(this.a, cls)].sort(), listens: [...listens].sort() });
+      }
+    }
+    return result.sort((x, y) => x.name.toLowerCase().localeCompare(y.name.toLowerCase()) || x.loc.fileName.localeCompare(y.loc.fileName));
+  }
+
+  // ------------------------------------------------------------------ new diagnostics
+
+  private bindingProblems(sf: ts.SourceFile): { attribute: BoundAttribute; message: string; fix?: { title: string; newText: string } }[] {
+    const result: { attribute: BoundAttribute; message: string; fix?: { title: string; newText: string } }[] = [];
+    for (const template of factsOf(sf).templates) {
+      const classes = new Map<string, ClassLike[]>();
+      for (const attribute of customElementAttributes(template)) {
+        if (attribute.prefix === '@' || attribute.prefix === '.') continue;
+        let tagClasses = classes.get(attribute.tagName);
+        if (!tagClasses) classes.set(attribute.tagName, (tagClasses = this.tagClasses(template, attribute.tagName)));
+        if (tagClasses.length === 0) continue;
+        const properties = tagClasses.flatMap((c) => propertiesOf(this.a, c));
+        const set = properties.filter((p) => isSetBy(p, attribute));
+        if (set.length > 0) {
+          if (attribute.prefix === '?' && set.every(isKnownNonBoolean)) {
+            const p = set[0];
+            result.push({ attribute, message: MESSAGES.notBoolean(attribute.name, p.owner ?? '?', p.type ?? '?'), fix: { title: MESSAGES.useAttribute(attribute.name), newText: attribute.name } });
+          }
+          continue;
+        }
+        const named = properties.find((p) => p.name.toLowerCase() === attribute.name.toLowerCase());
+        if (!named) continue;
+        if (named.attribute === undefined) {
+          const fix = attribute.interpolated ? { title: MESSAGES.useProperty(named.name), newText: `.${named.name}` } : undefined;
+          result.push({ attribute, message: MESSAGES.noAttribute(named.name, named.owner ?? '?'), fix });
+        } else {
+          const replacement = attribute.prefix + named.attribute;
+          result.push({ attribute, message: MESSAGES.otherAttribute(attribute.name, named.name, named.owner ?? '?', named.attribute), fix: { title: MESSAGES.useName(replacement), newText: replacement } });
+        }
+      }
+    }
+    return result;
+  }
+
+  private nonBubblingBindings(sf: ts.SourceFile): { binding: EventBinding; dispatches: EventDispatch[] }[] {
+    const result: { binding: EventBinding; dispatches: EventDispatch[] }[] = [];
+    for (const template of factsOf(sf).templates) {
+      for (const binding of template.bindings) {
+        const name = binding.eventName;
+        if (isNativeEvent(name)) continue;
+        if (isCustomElementName(binding.tagName)) {
+          const classes = this.tagClasses(template, binding.tagName);
+          // Unknown elements may fire it themselves; known ones that do need no bubbling.
+          if (classes.length === 0 || classes.some((c) => eventsFiredBy(this.a, c).includes(name))) continue;
+        }
+        const summary = dispatchSummary(this.a, name);
+        if (summary.declaredWithoutDispatch || summary.dispatches.length === 0) continue;
+        if (summary.dispatches.some((d) => bubbles(d) !== false)) continue;
+        result.push({ binding, dispatches: summary.dispatches });
+      }
+    }
+    return result;
+  }
+
+  private unknownSlots(sf: ts.SourceFile): { attribute: BoundAttribute; message: string }[] {
+    const result: { attribute: BoundAttribute; message: string }[] = [];
+    for (const template of factsOf(sf).templates) {
+      for (const attribute of attributesOf(template)) {
+        if (attribute.name !== 'slot' || attribute.prefix !== '' || attribute.value === undefined || attribute.interpolated || !attribute.value.trim()) continue;
+        const parent = parentElement(template, attribute.tagStart);
+        if (!parent || !isCustomElementName(parent.name)) continue;
+        const classes = this.tagClasses(template, parent.name);
+        if (classes.length === 0) continue;
+        const shapes = classes.map((c) => this.shape(c));
+        if (shapes.some((s) => !s.complete || s.slots.includes(attribute.value!))) continue;
+        const known = [...new Set(shapes.flatMap((s) => s.slots))];
+        result.push({ attribute, message: MESSAGES.unknownSlot(parent.name, attribute.value, known) });
+      }
+    }
+    return result;
+  }
+
+  /** Adds `bubbles: true` to the options of an event creation, or adds the options. */
+  private addBubblesEdit(dispatch: EventDispatch): TextEdit | undefined {
+    const call = dispatch.call;
+    const sf = call.getSourceFile();
+    const args = call.arguments ?? ts.factory.createNodeArray();
+    const options = args[1] && unwrap(args[1]);
+    if (options && ts.isObjectLiteralExpression(options)) {
+      const existing = options.properties.find((p) => nameText(p.name) === 'bubbles');
+      if (existing && ts.isPropertyAssignment(existing)) {
+        return { fileName: sf.fileName, start: existing.initializer.getStart(sf), end: existing.initializer.end, newText: 'true' };
+      }
+      const last = options.properties[options.properties.length - 1];
+      if (!last) return { fileName: sf.fileName, start: options.getStart(sf), end: options.end, newText: '{ bubbles: true }' };
+      const after = options.properties.hasTrailingComma ? sf.text.indexOf(',', last.end) + 1 : last.end;
+      return { fileName: sf.fileName, start: after, end: after, newText: options.properties.hasTrailingComma ? ' bubbles: true,' : ', bubbles: true' };
+    }
+    if (args.length !== 1) return undefined;
+    return { fileName: sf.fileName, start: args[0].end, end: args[0].end, newText: ', { bubbles: true }' };
   }
 
   // ------------------------------------------------------------------ code lenses
@@ -711,6 +1189,13 @@ function removeEntryEdit(entry: ScopedElementEntry): TextEdit {
     return { fileName: sf.fileName, start, end, newText: '' };
   }
   return { fileName: sf.fileName, start: literal.getStart(sf) + 1, end: literal.end - 1, newText: '' };
+}
+
+/** True when [attribute] sets [property]: `.name`, or `attribute` / `?attribute` (case-insensitive, as in HTML). */
+function isSetBy(property: LitProperty, attribute: BoundAttribute): boolean {
+  if (attribute.prefix === '.') return attribute.name === property.name;
+  if (attribute.prefix === '' || attribute.prefix === '?') return property.attribute !== undefined && property.attribute.toLowerCase() === attribute.name.toLowerCase();
+  return false;
 }
 
 function patterns(sources: string[]): RegExp[] {

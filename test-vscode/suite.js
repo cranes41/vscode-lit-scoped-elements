@@ -107,6 +107,28 @@ exports.run = async function () {
     assert.ok(titles.includes('Used in 2 templates'), titles.join(' | '));
   });
 
+  await check('definition and hover of a property binding', async () => {
+    const panel = await open('src/features/base-panel.js');
+    const position = at(panel, 'name="panel"', 1);
+    const locations = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', panel.uri, position);
+    assert.ok(locations.some((l) => (l.uri || l.targetUri).fsPath.endsWith('ui-icon.js')), JSON.stringify(locations));
+    const hovers = await vscode.commands.executeCommand('vscode.executeHoverProvider', panel.uri, position);
+    const text = hovers.flatMap((h) => h.contents.map((c) => c.value || c)).join('\n');
+    assert.ok(text.includes('UiIcon.name: String'), text);
+  });
+
+  await check('rename of a property renames its bindings', async () => {
+    const icon = await open('src/components/ui-icon.js');
+    const edit = await vscode.commands.executeCommand('vscode.executeDocumentRenameProvider', icon.uri, at(icon, 'name: {', 1), 'glyph');
+    const files = edit.entries().filter(([, list]) => list.some((e) => e.newText === 'glyph')).map(([uri]) => path.basename(uri.fsPath));
+    assert.ok(files.includes('ui-icon.js') && files.includes('base-panel.js'), files.join(','));
+  });
+
+  await check('components view', async () => {
+    await vscode.commands.executeCommand('litScopedElements.refreshComponents');
+    await vscode.commands.executeCommand('litScopedElements.components.focus');
+  });
+
   console.log(results.join('\n'));
   if (results.some((r) => r.startsWith('FAIL'))) throw new Error('smoke test failed');
 };
