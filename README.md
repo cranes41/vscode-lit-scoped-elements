@@ -129,13 +129,21 @@ resolution and path aliases come from the `tsconfig.json` or `jsconfig.json` of 
 
 ```bash
 npm install
-npm test             # type-checks, then runs the analysis tests (node:test) on in-memory projects and sample-project
+npm test             # type-checks, then runs the analysis tests (node:test) on in-memory projects and ../sample-project
 npm run build        # bundles the extension into dist/extension.js
 npm run package      # typecheck + tests + production bundle + lit-scoped-elements-<version>.vsix
+npm run test:vscode  # API smoke tests inside a real VS Code
+npm run test:ui      # UI tests (vscode-extension-tester): keyboard and mouse in a real VS Code window
 ```
 
-To try it: open this folder in VS Code and press F5 (*Run Extension*): a new window opens on `sample-project`, whose
-README lists what to look for.
+`npm run test:ui` (`test-ui/`) opens a temporary copy of `../sample-project` and checks navigation, hovers, completion,
+quick fix, rename, the Problems view and the *Lit Components* view. VS Code and ChromeDriver are downloaded on the first
+run into `<system temp dir>/lit-extest` (or `$TEST_RESOURCES`). The window is hidden; `LIT_UI_VISIBLE=1` shows it.
+Screenshots of failures are saved under `lit-extest/screenshots`.
+
+To try it: open this folder in VS Code and press F5 (*Run Extension*): a new window opens on `../sample-project`, the sample
+project shared with the JetBrains plugin, whose README lists what to look for. The tests on it are skipped when
+the folder is missing.
 
 ## Install
 

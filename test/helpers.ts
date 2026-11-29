@@ -51,9 +51,12 @@ export function project(files: Record<string, string>, settings: Partial<Analyze
   return wrap(service, texts, versions, carets);
 }
 
-/** The sample project of the repository, read from disk. */
+/** The sample project shared by the VS Code and JetBrains plugins, next to this repository. */
+export const SAMPLE_PROJECT = path.resolve(__dirname, '../../../sample-project');
+
+/** The sample project, read from disk. */
 export function sampleProject(settings: Partial<AnalyzerSettings> = {}): TestProject {
-  const root = path.resolve(__dirname, '../../sample-project');
+  const root = SAMPLE_PROJECT;
   const files: Record<string, string> = {};
   const walk = (dir: string): void => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
