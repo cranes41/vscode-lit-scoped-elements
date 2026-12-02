@@ -3,7 +3,7 @@
   "displayName": "Lit Scoped Elements",
   "description": "Navigation, inspections, and completion for Lit components using Open WC scoped elements, and their events.",
   "version": "1.2.0",
-  "publisher": "lit-scoped-elements",
+  "publisher": "cranes41",
   "license": "MIT",
   "repository": {
     "type": "git",

@@ -36,7 +36,7 @@ exports.run = async function () {
     }
   };
   const app = await open('src/my-app.js');
-  await vscode.extensions.getExtension('lit-scoped-elements.lit-scoped-elements').activate();
+  await vscode.extensions.getExtension('cranes41.lit-scoped-elements').activate();
 
   await check('diagnostics', async () => {
     const diagnostics = await waitFor(() => {
