@@ -148,3 +148,7 @@ the folder is missing.
 ## Install
 
 *Extensions view → ⋯ → Install from VSIX…* and select the `.vsix`, or `code --install-extension lit-scoped-elements-1.2.0.vsix`.
+
+## License and privacy
+
+[MIT](LICENSE). The extension collects no data and makes no network requests: see the [privacy policy](PRIVACY.md).

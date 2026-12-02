@@ -4,6 +4,15 @@
   "description": "Navigation, inspections, and completion for Lit components using Open WC scoped elements, and their events.",
   "version": "1.2.0",
   "publisher": "lit-scoped-elements",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cranes41/vscode-lit-scoped-elements.git"
+  },
+  "homepage": "https://github.com/cranes41/vscode-lit-scoped-elements#readme",
+  "bugs": {
+    "url": "https://github.com/cranes41/vscode-lit-scoped-elements/issues"
+  },
   "icon": "images/icon.png",
   "engines": {
     "vscode": "^1.90.0"
@@ -235,7 +244,7 @@
     "test": "node --test \"out/test/**/*.test.js\"",
     "test:vscode": "node esbuild.mjs && node test-vscode/run.js",
     "test:ui": "node esbuild.mjs && node test-ui/run.js",
-    "package": "npm run typecheck && npm test && node esbuild.mjs --production && vsce package --no-dependencies --skip-license --allow-missing-repository",
+    "package": "npm run typecheck && npm test && node esbuild.mjs --production && vsce package --no-dependencies",
     "vscode:prepublish": "node esbuild.mjs --production"
   },
   "dependencies": {
